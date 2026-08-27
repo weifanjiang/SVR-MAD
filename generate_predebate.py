@@ -18,6 +18,8 @@ from prompt_template import QUERY_TEMPLATE_MATH, QUERY_TEMPLATE_MC
 MODELS = {
     "gpt-oss-120b": "openai.gpt-oss-120b",
     "deepseek-v3.1": "deepseek.v3.1",
+    "qwen3-235b": "qwen.qwen3-235b-a22b-2507-v1:0",
+    "qwen3-32b": "qwen.qwen3-32b-v1:0",
 }
 
 TEMPLATES = {"math": QUERY_TEMPLATE_MATH, "mc": QUERY_TEMPLATE_MC}

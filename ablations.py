@@ -108,8 +108,7 @@ def percentile_thresholds(dist, qs):
 # ---- One-query replay with ablated commit ----
 
 def replay_one(doc, cell, signal_for_commit, T_each):
-    """signal_for_commit == "__svr__" -> original SVR-MAD criterion.
-    Otherwise: commit iff mean(signal_badness over P probes) <= T_each."""
+    """Commit iff mean(signal_badness over P probes) <= T_each."""
     n = N_AGENTS
     P = cell["P"]
     task = cell["task"]
@@ -163,7 +162,6 @@ def replay_one(doc, cell, signal_for_commit, T_each):
         if not to_fire:
             ar["peers_used"] = len(plan)
             continue
-        own = answers[A]
         for p in to_fire:
             snap = probe_by.get((A, p))
             if snap is None:
@@ -172,33 +170,22 @@ def replay_one(doc, cell, signal_for_commit, T_each):
             ar["D"] += 1
             comms += 1
             tokens_probes += (snap.get("input_tokens") or 0) + (snap.get("output_tokens") or 0)
-            if signal_for_commit == "__svr__":
-                if canon(snap) == own:
+            sig_bad = signal_badness(snap, signal_for_commit)
+            if sig_bad is not None:
+                ar["sig_sum"] += sig_bad
+                ar["sig_count"] += 1
+                # n_pass tracked for the multi-batch corr_score only;
+                # commit predicate below uses MEAN, not n_pass.
+                if T_each == float("inf") or sig_bad <= T_each:
                     ar["n_pass"] += 1
-            else:
-                sig_bad = signal_badness(snap, signal_for_commit)
-                if sig_bad is not None:
-                    ar["sig_sum"] += sig_bad
-                    ar["sig_count"] += 1
-                    # n_pass tracked for the multi-batch corr_score only;
-                    # commit predicate below uses MEAN, not n_pass.
-                    if T_each == float("inf") or sig_bad <= T_each:
-                        ar["n_pass"] += 1
         ar["peers_used"] += len(to_fire)
-        # Commit predicate. SVR-MAD: all planned probes' boxed_answers
-        # match receiver's own. Ablation: mean post-debate signal across
-        # planned probes clears T(q).
-        if ar["D"] == len(plan) and ar["D"] > 0:
-            if signal_for_commit == "__svr__":
-                if ar["n_pass"] == ar["D"]:
-                    committed = A
-                    break
-            else:
-                if ar["sig_count"] > 0:
-                    mean_sig = ar["sig_sum"] / ar["sig_count"]
-                    if T_each == float("inf") or mean_sig <= T_each:
-                        committed = A
-                        break
+        # Commit predicate: mean post-debate signal across planned probes
+        # clears T(q).
+        if ar["D"] == len(plan) and ar["D"] > 0 and ar["sig_count"] > 0:
+            mean_sig = ar["sig_sum"] / ar["sig_count"]
+            if T_each == float("inf") or mean_sig <= T_each:
+                committed = A
+                break
 
     if committed is not None:
         final = answers[committed]
