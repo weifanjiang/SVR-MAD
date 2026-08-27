@@ -72,22 +72,22 @@ python groupdebate.py --predebate-dir runs/hle/deepseek-v3.1/predebate_n6 --d 2 
 ```bash
 # gpt-oss x IMO
 python svr_mad.py --predebate-dir runs/imobench/gpt-oss-120b/predebate_n6 \
-    --P 2 --prior-signal perplexity --peer-signal perplexity \
+    --P 2 --prior-signal perplexity \
     --tiebreak layered_mv --convert-math-answers
 
 # gpt-oss x HLE
 python svr_mad.py --predebate-dir runs/hle/gpt-oss-120b/predebate_n6 \
-    --P 2 --prior-signal perplexity --peer-signal perplexity \
+    --P 2 --prior-signal perplexity \
     --tiebreak layered_mv --include-reasoning
 
 # DeepSeek x IMO
 python svr_mad.py --predebate-dir runs/imobench/deepseek-v3.1/predebate_n6 \
-    --P 3 --prior-signal min_logprob --peer-signal min_logprob \
+    --P 3 --prior-signal min_logprob \
     --peer-header math_full_strong --tiebreak layered_mv --convert-math-answers
 
 # DeepSeek x HLE
 python svr_mad.py --predebate-dir runs/hle/deepseek-v3.1/predebate_n6 \
-    --P 3 --prior-signal min_logprob --peer-signal min_logprob \
+    --P 3 --prior-signal min_logprob \
     --peer-header mc_full_strong --tiebreak layered_mv --include-reasoning
 ```
 
@@ -131,11 +131,11 @@ python generate_predebate.py --model qwen3-235b --dataset imobench --n 4 --conve
 python generate_predebate.py --model qwen3-32b  --dataset imobench --n 4 --max-tokens 8192 --convert-math-answers
 
 python svr_mad.py --predebate-dir runs/imobench/qwen3-235b/predebate_n4 \
-    --P 3 --prior-signal min_logprob --peer-signal min_logprob \
+    --P 3 --prior-signal min_logprob \
     --tiebreak layered_mv --convert-math-answers
 
 python svr_mad.py --predebate-dir runs/imobench/qwen3-32b/predebate_n4 \
-    --P 3 --prior-signal min_logprob --peer-signal min_logprob \
+    --P 3 --prior-signal min_logprob \
     --tiebreak layered_mv --convert-math-answers
 ```
 
@@ -282,18 +282,16 @@ POOLED   n=1139
 **Sensitivity to prior signal choices**
 
 ```
-# This reuses logs from exhaustive search instead of new API calls
-# Run commands under "Exhaustive d=1 substrate" section first
 python3 prior_sensitivity.py
 ```
 
 Expected output:
 
 ```
-GPT-OSS-120B  / IMO  n=297   max spread: acc 1.01 pp   NComm 4.4%   Tok 2.5%
-GPT-OSS-120B  / HLE  n=267   max spread: acc 0.37 pp   NComm 1.3%   Tok 0.8%
-DeepSeek-V3.1 / IMO  n=299   max spread: acc 0.67 pp   NComm 8.2%   Tok 7.3%
-DeepSeek-V3.1 / HLE  n=276   max spread: acc 0.36 pp   NComm 3.5%   Tok 7.0%
+GPT-OSS-120B  / IMO  n=297   smallest McNemar p=0.227   dNComm=5.7%   dTok=4.3%
+GPT-OSS-120B  / HLE  n=267   smallest McNemar p=0.453   dNComm=1.6%   dTok=3.5%
+DeepSeek-V3.1 / IMO  n=299   smallest McNemar p=0.065   dNComm=5.3%   dTok=8.7%
+DeepSeek-V3.1 / HLE  n=276   smallest McNemar p=1.000   dNComm=8.1%   dTok=9.6%
 ```
 
 **Greedy bias:**
@@ -338,4 +336,19 @@ N  all-to-all   GPT-OSS/IMO   GPT-OSS/HLE  DeepSeek/IMO  DeepSeek/HLE
 4          12          3.76          4.45          5.85          3.64
 5          20          4.79          6.12          7.26          4.62
 6          30          5.64          7.31          8.93          5.28
+```
+
+**Sensitivity of sender selection metric:**
+
+```
+python3 peer_sensitivity.py
+```
+
+Expected output:
+
+```
+GPT-OSS-120B  / IMO  n=297   dacc=-0.34 pp  win=1 loss=2  p=1.000   dNComm=-0.1%  dTok=-0.3%
+GPT-OSS-120B  / HLE  n=267   dacc=+0.00 pp  win=1 loss=1  p=1.000   dNComm=+0.3%  dTok=+0.4%
+DeepSeek-V3.1 / IMO  n=299   dacc=+0.00 pp  win=1 loss=1  p=1.000   dNComm=+0.0%  dTok=+0.0%
+DeepSeek-V3.1 / HLE  n=276   dacc=+0.36 pp  win=1 loss=0  p=1.000   dNComm=+0.0%  dTok=-0.2%
 ```

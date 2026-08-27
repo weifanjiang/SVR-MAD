@@ -1,9 +1,9 @@
-"""SVR-MAD: pick receiver by argmax Corr (initialized from --prior-signal),
-fire up to --P d=1 probes against its top disagreeing peers excluding
-already-debated (ranked by --peer-signal), and update Corr by SVR =
-(retain - flip) / D. Commit the receiver's answer when
-Corr >= --acceptance-thres and D >= --min-peers-to-accept; otherwise
-fall back to --tiebreak."""
+"""SVR-MAD: initialize each agent's correctness score from a pre-debate
+prior, then repeatedly pick the highest-score agent that still has
+undebated disagreeing peers as receiver and challenge it with up to S of
+them, updating its score by SVR = (retain - flip) / D. An answer is
+accepted once it survives every judged challenge from min(C, available
+disagreeing peers) peers"""
 
 import argparse
 import asyncio
@@ -37,10 +37,13 @@ def parse_args():
                    default="perplexity", dest="prior_signal",
                    help="Agent iteration order. perplexity asc (low=confident first); "
                         "min_logprob desc (high=confident); confidence desc.")
-    p.add_argument("--peer-signal", choices=["perplexity", "min_logprob", "confidence"],
-                   default="perplexity", dest="peer_signal",
+    p.add_argument("--peer-signal",
+                   choices=["perplexity", "min_logprob", "confidence", "corr", "corr_init"],
+                   default="corr_init", dest="peer_signal",
                    help="Within-agent cross-peer rank. Most-confident-first: "
-                        "perplexity asc, min_logprob desc, confidence desc.")
+                        "perplexity asc, min_logprob desc, confidence desc; "
+                        "corr = live correctness score, corr_init = its "
+                        "initialization (the --prior-signal ordering).")
     p.add_argument("--budget", type=int, default=None,
                    help="Max LLM calls per question. Overrides --budget-rule.")
     p.add_argument("--budget-rule", choices=["fixed", "clusters"], default="clusters",
@@ -123,11 +126,16 @@ def rank_agents_by_prior(self_rounds, signal):
     raise ValueError(f"unknown prior signal: {signal}")
 
 
-def rank_cross(answers, self_rounds, n, i, signal, debated=None):
-    """Most-confident-first ordering of cross peers, excluding already-debated."""
+def rank_cross(answers, self_rounds, n, i, signal, debated=None,
+               corr_of=None, rank_of=None):
+    """Most-challenging-first ordering of cross peers, excluding already-debated."""
     own = answers[i]
     skip = debated or set()
     cross = [j for j in range(n) if j != i and answers[j] != own and j not in skip]
+    if signal == "corr":
+        return sorted(cross, key=lambda j: -corr_of[j])
+    if signal == "corr_init":
+        return sorted(cross, key=lambda j: rank_of[j])
     if signal == "perplexity":
         return sorted(cross, key=lambda j:
                       (self_rounds[j].get("logprob_stats") or {}).get("perplexity") or float("inf"))
@@ -192,11 +200,13 @@ def corr_score(state):
     return -state.prior_rank
 
 
-def pick_receiver(states, answers, n, S):
-    """A_r = argmax_A Corr[A] over agents with debate quota and disagreeing peers left."""
+def pick_receiver(states, answers, n, strict):
+    """A_r = argmax_A Corr[A] over agents with undebated disagreeing peers.
+    Under a strict threshold (tau >= 1) one failed challenge makes acceptance
+    impossible, so agents with c > 0 are excluded."""
     candidates = []
     for s in states:
-        if len(s.debated) >= S:
+        if strict and s.c > 0:
             continue
         own = answers[s.agent_id]
         if not any(j != s.agent_id and answers[j] != own and j not in s.debated
@@ -239,8 +249,10 @@ async def run_one_question(client, query, predebate, cfg, args, header):
     # Snapshot of top-S Disagree per receiver at t=0 (for output JSON only;
     # the loop re-derives peers dynamically against ar.debated each iteration).
     S = args.P
+    corr_now = lambda: {j: corr_score(states[j]) for j in range(n)}
     probe_peers_planned = {
-        i: rank_cross(answers, self_rounds, n, i, args.peer_signal)[:S]
+        i: rank_cross(answers, self_rounds, n, i, args.peer_signal,
+                      corr_of=corr_now(), rank_of=prior_rank_of)[:S]
         for i in range(n)
     }
 
@@ -285,16 +297,16 @@ async def run_one_question(client, query, predebate, cfg, args, header):
 
     while comms < budget:
         # A_r = argmax_A Corr[A].
-        ar = pick_receiver(states, answers, n, S)
+        ar = pick_receiver(states, answers, n, args.acceptance_thres >= 1.0)
         if ar is None:
             break
         A = ar.agent_id
 
-        # P = top-(S - |Debated[r]|) of (Disagree \ Debated[r]) by peer_signal.
-        avail = rank_cross(answers, self_rounds, n, A, args.peer_signal, ar.debated)
+        # P = top-S of (Disagree \ Debated[r]) by peer_signal.
+        avail = rank_cross(answers, self_rounds, n, A, args.peer_signal, ar.debated,
+                           corr_of=corr_now(), rank_of=prior_rank_of)
         remaining = budget - comms
-        cap = S - len(ar.debated)
-        peers_to_fire = avail[: min(cap, remaining)]
+        peers_to_fire = avail[: min(S, remaining)]
         if not peers_to_fire:
             continue
 
@@ -304,15 +316,26 @@ async def run_one_question(client, query, predebate, cfg, args, header):
         own = answers[A]
         for p, snap in zip(peers_to_fire, snaps):
             probes_per_agent[A].append({"peer_id": p, "post_debate_snapshot": snap})
-            ar.D += 1
-            if answer_key(snap) == own:
-                ar.r += 1
-            else:
-                ar.c += 1
             ar.debated.add(p)
+            pa = answer_key(snap)
+            if pa is not None:
+                ar.D += 1
+                if pa == own:
+                    ar.r += 1
+                else:
+                    ar.c += 1
 
-        # Commit if Corr[A_r] >= tau and D >= C.
-        if ar.D >= args.min_peers_to_accept and corr_score(ar) >= args.acceptance_thres:
+        # Commit if Corr[A_r] >= tau, the receiver was challenged by
+        # min(C, available disagreeing peers) peers, and >= 1 was judged.
+        n_dis = sum(1 for j in range(n) if j != A and answers[j] != own)
+        min_debated_requirement = min(args.min_peers_to_accept, n_dis)
+        unparsed_responses = len(ar.debated) - ar.D
+        if unparsed_responses > 0:
+            # TODO: an unreadable response counts as a challenge but cannot be
+            # judged, so it relaxes the requirement; revisit this choice.
+            min_debated_requirement -= unparsed_responses
+        if (len(ar.debated) >= min_debated_requirement
+            and corr_score(ar) >= args.acceptance_thres):
             committed_agent = A
             committed_answer = own
             break
